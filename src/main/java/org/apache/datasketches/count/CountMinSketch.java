@@ -196,11 +196,18 @@ public class CountMinSketch {
     }
     final long[] updateLocations = new long[numHashes_];
     for (int i = 0; i < numHashes_; i++) {
-      // XxHash64.hash(long, seed) hashes the 8 little-endian bytes of the item, as version 2 requires
-      final long h = hash(item, hashSeeds_[i]);
-      updateLocations[i] = (i * (long) numBuckets_) + ((h >>> 1) % numBuckets_);
+      updateLocations[i] = locationOf(item, i);
     }
     return updateLocations;
+  }
+
+  /**
+   * Returns the index in sketchArray_ of the bucket for the given item in row i (version 2 hashing).
+   */
+  private int locationOf(final long item, final int i) {
+    // XxHash64.hash(long, seed) hashes the 8 little-endian bytes of the item, as version 2 requires
+    final long h = hash(item, hashSeeds_[i]);
+    return (int) ((i * (long) numBuckets_) + ((h >>> 1) % numBuckets_));
   }
 
   private long bucket(final byte[] item, final long rowSeed) {
@@ -299,7 +306,15 @@ public class CountMinSketch {
    * @param weight The weight of the item.
    */
   public void update(final long item, final long weight) {
-    updateLocations(getHashes(item), weight);
+    if (serialVersion_ == SERIAL_VERSION_1) {
+      updateLocations(getHashes(item), weight);
+      return;
+    }
+    // hot path: compute each row's bucket and update it directly, without allocating an array
+    totalWeight_ += weight > 0 ? weight : -weight;
+    for (int i = 0; i < numHashes_; i++) {
+      sketchArray_[locationOf(item, i)] += weight;
+    }
   }
 
   /**
@@ -340,7 +355,14 @@ public class CountMinSketch {
    * @return Estimated frequency.
    */
   public long getEstimate(final long item) {
-    return estimateAt(getHashes(item));
+    if (serialVersion_ == SERIAL_VERSION_1) {
+      return estimateAt(getHashes(item));
+    }
+    long res = sketchArray_[locationOf(item, 0)];
+    for (int i = 1; i < numHashes_; i++) {
+      res = Math.min(res, sketchArray_[locationOf(item, i)]);
+    }
+    return res;
   }
 
   /**
